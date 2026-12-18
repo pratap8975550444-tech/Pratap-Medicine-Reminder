@@ -88,11 +88,11 @@ class MainActivity : AppCompatActivity() {
 
         medicineName = EditText(this).apply {
             hint = "औषधाचे नाव (Medicine name)"
-            singleLine = true
+            isSingleLine = true
         }
         medicineDose = EditText(this).apply {
             hint = "डोस प्रमाण (Dose)"
-            singleLine = true
+            isSingleLine = true
         }
         content.addView(medicineName)
         content.addView(medicineDose)
@@ -614,7 +614,7 @@ class MainActivity : AppCompatActivity() {
     private fun reportButton(text: String, action: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
-        setOnClickListener(action)
+        setOnClickListener { action() }
     }
 
     private fun label(text: String) = TextView(this).apply {
