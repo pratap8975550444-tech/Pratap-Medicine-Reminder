@@ -16,10 +16,36 @@ import java.util.Calendar
 class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            ACTION_TAKEN -> {
+                val requestCode = intent.getIntExtra("REQUEST_CODE", 0)
+                MedicineReportStore.recordTaken(
+                    context,
+                    intent.getStringExtra("REPORT_ID") ?: requestCode.toString()
+                )
+                val notificationManager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                notificationManager.cancel(requestCode)
+                cancelSnooze(context, requestCode)
+                return
+            }
+            ACTION_SNOOZE -> {
+                val requestCode = intent.getIntExtra("REQUEST_CODE", 0)
+                val notificationManager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                notificationManager.cancel(requestCode)
+                scheduleSnooze(context, intent, requestCode)
+                return
+            }
+        }
+
         val medicineName = intent.getStringExtra("MEDICINE_NAME") ?: "औषध"
         val hour = intent.getIntExtra("HOUR", -1)
         val minute = intent.getIntExtra("MINUTE", -1)
         val requestCode = intent.getIntExtra("REQUEST_CODE", 0)
+        val isSnooze = intent.getBooleanExtra("IS_SNOOZE", false)
+
+        MedicineReportStore.captureToday(context)
 
         val channelId = "medicine_alarm_channel_v2"
         val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -46,6 +72,32 @@ class ReminderReceiver : BroadcastReceiver() {
             notificationManager.createNotificationChannel(channel)
         }
 
+        val takeIntent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_TAKEN
+            putExtra("REQUEST_CODE", requestCode)
+            putExtra("REPORT_ID", intent.getStringExtra("REPORT_ID") ?: requestCode.toString())
+        }
+        val takePendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            takeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val snoozeIntent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_SNOOZE
+            putExtra("MEDICINE_NAME", medicineName)
+            putExtra("HOUR", hour)
+            putExtra("MINUTE", minute)
+            putExtra("REQUEST_CODE", requestCode)
+            putExtra("REPORT_ID", intent.getStringExtra("REPORT_ID") ?: requestCode.toString())
+        }
+        val snoozePendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("औषध घेण्याची वेळ झाली आहे!")
@@ -54,14 +106,61 @@ class ReminderReceiver : BroadcastReceiver() {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setSound(alarmSound)
             .setAutoCancel(true)
+            .setContentIntent(takePendingIntent)
+            .addAction(android.R.drawable.checkbox_on_background, "TAKEN", takePendingIntent)
+            .addAction(android.R.drawable.ic_lock_idle_alarm, "SNOOZE 10 MIN", snoozePendingIntent)
             .build()
 
         notificationManager.notify(requestCode, notification)
 
-        if (hour != -1 && minute != -1) {
+        if (!isSnooze && hour != -1 && minute != -1) {
             scheduleNextDayAlarm(context, medicineName, hour, minute, requestCode)
         }
     }
+
+    private fun scheduleSnooze(context: Context, intent: Intent, requestCode: Int) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) return
+
+        val snoozeCode = snoozeRequestCode(requestCode)
+        val snoozeIntent = Intent(context, ReminderReceiver::class.java).apply {
+            putExtras(intent)
+            action = null
+            putExtra("IS_SNOOZE", true)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            snoozeCode,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        try {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                System.currentTimeMillis() + SNOOZE_DELAY_MS,
+                pendingIntent
+            )
+        } catch (e: SecurityException) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun cancelSnooze(context: Context, requestCode: Int) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val snoozeIntent = Intent(context, ReminderReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            snoozeRequestCode(requestCode),
+            snoozeIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pendingIntent != null) {
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
+    }
+
+    private fun snoozeRequestCode(requestCode: Int) = requestCode xor 0x40000000
 
     private fun scheduleNextDayAlarm(
         context: Context,
@@ -102,5 +201,11 @@ class ReminderReceiver : BroadcastReceiver() {
             calendar.timeInMillis,
             pendingIntent
         )
+    }
+
+    companion object {
+        const val ACTION_TAKEN = "com.pratap.medicinereminder.ACTION_TAKEN"
+        const val ACTION_SNOOZE = "com.pratap.medicinereminder.ACTION_SNOOZE"
+        private const val SNOOZE_DELAY_MS = 10 * 60 * 1000L
     }
 }
